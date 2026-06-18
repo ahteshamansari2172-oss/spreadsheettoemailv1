@@ -1,0 +1,693 @@
+/**
+ * ============================================================
+ * RANK 12 — FORM TO SPREADSHEET TO EMAIL
+ * Universal Form Handler with Smart Confirmation & Admin Alerts
+ * ============================================================
+ */
+
+const CONFIG = {
+  BUSINESS_NAME: "Your Company",
+  BUSINESS_EMAIL: "noreply@yourcompany.com",
+  ADMIN_EMAILS: ["admin@yourcompany.com"],
+  EMAIL_FROM_NAME: "Your Company",
+  REPLY_TO_EMAIL: "support@yourcompany.com",
+  REQUIRE_EMAIL_VALIDATION: true,
+  BLOCK_DUPLICATE_EMAILS_WITHIN_MINUTES: 10,
+  MAX_SPAM_SCORE: 5,
+  DEFAULT_TEMPLATE: "default",
+  ENABLE_CONDITIONAL_TEMPLATES: true,
+  MAX_RETRY_ATTEMPTS: 3,
+  RETRY_BACKOFF_MINUTES: [5, 15, 60],
+  SEND_ADMIN_NOTIFICATIONS: true,
+  ADMIN_NOTIFY_ON_TYPES: ["contact", "lead", "support", "urgent"],
+  INCLUDE_FORM_DATA_IN_ADMIN_EMAIL: true,
+  BATCH_SIZE: 50,
+  ENABLE_PREVIEW_MODE: false,
+};
+
+const SHEETS = {
+  SETTINGS: "Settings",
+  FORM_RESPONSES: "Form Responses",
+  TEMPLATES: "Email Templates",
+  PROCESSED_KEYS: "Processed Keys",
+  AUDIT_LOG: "Audit Log",
+  ERROR_LOG: "Errors",
+  ANALYTICS: "Analytics",
+  ADMIN_ALERTS: "Admin Alerts",
+};
+
+const COLORS = {
+  HEADER_BG: "#4285F4", HEADER_TEXT: "#FFFFFF", SUCCESS: "#34A853",
+  WARNING: "#FBBC04", ERROR: "#EA4335", INFO: "#4285F4",
+  NEUTRAL: "#9AA0A6", HIGHLIGHT: "#FFF8E1", STALE: "#FCE8E6",
+};
+
+function initializeFormHandler() {
+  try {
+    const ss = getOrCreateSpreadsheet();
+    if (!ss) throw new Error("Failed to get spreadsheet");
+    buildSettingsSheet(ss);
+    buildTemplatesSheet(ss);
+    buildProcessedKeysSheet(ss);
+    buildAuditLogSheet(ss);
+    buildErrorLogSheet(ss);
+    buildAnalyticsSheet(ss);
+    buildAdminAlertsSheet(ss);
+    buildFormResponsesSheet(ss);
+    linkFormToSheet(ss);
+    installFormTriggers();
+    createCustomMenu();
+    populateSampleData(ss);
+    refreshAnalytics(ss);
+    SpreadsheetApp.getUi().alert("Form Handler Initialized!");
+    logInfo("Form Handler initialized successfully");
+  } catch (e) {
+    logError("initializeFormHandler", e);
+    SpreadsheetApp.getUi().alert("Initialization Error: " + e.message);
+  }
+}
+
+function buildSettingsSheet(ss) {
+  try {
+    let sheet = ss.getSheetByName(SHEETS.SETTINGS);
+    if (!sheet) { sheet = ss.insertSheet(SHEETS.SETTINGS); } else { sheet.clear(); }
+    const data = [
+      ["FORM HANDLER SETTINGS", "", "", ""],
+      ["", "", "", ""],
+      ["BUSINESS INFO", "", "", ""],
+      ["Business Name", CONFIG.BUSINESS_NAME, "Your company name", "TEXT"],
+      ["Business Email", CONFIG.BUSINESS_EMAIL, "Sender email", "EMAIL"],
+      ["Reply-To Email", CONFIG.REPLY_TO_EMAIL, "Reply address", "EMAIL"],
+      ["Admin Emails", CONFIG.ADMIN_EMAILS.join(", "), "Comma-separated", "EMAIL_LIST"],
+      ["", "", "", ""],
+      ["VALIDATION", "", "", ""],
+      ["Require Email Validation", CONFIG.REQUIRE_EMAIL_VALIDATION ? "YES" : "NO", "Validate format", "YES_NO"],
+      ["Spam Block Window (min)", CONFIG.BLOCK_DUPLICATE_EMAILS_WITHIN_MINUTES, "Block duplicates", "NUMBER"],
+      ["Max Spam Score", CONFIG.MAX_SPAM_SCORE, "Auto-block threshold", "NUMBER"],
+      ["", "", "", ""],
+      ["PROCESSING", "", "", ""],
+      ["Preview Mode", CONFIG.ENABLE_PREVIEW_MODE ? "YES" : "NO", "Test without sending", "YES_NO"],
+      ["Batch Size", CONFIG.BATCH_SIZE, "Max per batch", "NUMBER"],
+      ["Max Retry Attempts", CONFIG.MAX_RETRY_ATTEMPTS, "Auto-retry count", "NUMBER"],
+      ["", "", "", ""],
+      ["NOTIFICATIONS", "", "", ""],
+      ["Send Admin Notifications", CONFIG.SEND_ADMIN_NOTIFICATIONS ? "YES" : "NO", "Alert admins", "YES_NO"],
+      ["Admin Notify Types", CONFIG.ADMIN_NOTIFY_ON_TYPES.join(", "), "Trigger types", "TEXT"],
+      ["Include Form Data", CONFIG.INCLUDE_FORM_DATA_IN_ADMIN_EMAIL ? "YES" : "NO", "Full data in email", "YES_NO"],
+      ["", "", "", ""],
+      ["SYSTEM STATUS", "", "", ""],
+      ["Last Initialized", new Date().toLocaleString(), "Auto-updated", "READONLY"],
+      ["Total Forms Linked", "1", "Auto-detected", "READONLY"],
+      ["Total Submissions", "0", "Auto-updated", "READONLY"],
+      ["Total Emails Sent", "0", "Auto-updated", "READONLY"],
+      ["Success Rate", "0%", "Auto-updated", "READONLY"],
+    ];
+    sheet.getRange(1, 1, data.length, 4).setValues(data);
+    sheet.getRange(1, 1, 1, 4).mergeAcross().setBackground(COLORS.HEADER_BG).setFontColor(COLORS.HEADER_TEXT).setFontSize(14).setFontWeight("bold").setHorizontalAlignment("center");
+    [3, 9, 14, 19, 24].forEach(row => { sheet.getRange(row, 1, 1, 4).mergeAcross().setBackground(COLORS.INFO).setFontColor(COLORS.HEADER_TEXT).setFontWeight("bold"); });
+    sheet.setColumnWidth(1, 25); sheet.setColumnWidth(2, 35); sheet.setColumnWidth(3, 40); sheet.setColumnWidth(4, 15);
+    const yesNoRule = SpreadsheetApp.newDataValidation().requireValueInList(["YES", "NO"], true).build();
+    [10, 15, 20, 22].forEach(row => { sheet.getRange(row, 2).setDataValidation(yesNoRule); });
+    logInfo("Settings sheet built");
+  } catch (e) { logError("buildSettingsSheet", e); }
+}
+
+function buildTemplatesSheet(ss) {
+  try {
+    let sheet = ss.getSheetByName(SHEETS.TEMPLATES);
+    if (!sheet) { sheet = ss.insertSheet(SHEETS.TEMPLATES); } else { sheet.clear(); }
+    const data = [
+      ["EMAIL TEMPLATES", "", "", "", "", "", "", "", ""],
+      ["", "", "", "", "", "", "", "", ""],
+      ["Template ID", "Template Name", "Subject", "HTML Body", "Plain Text Body", "Conditions", "Active", "Usage Count", "Last Used"],
+      ["default", "Default Confirmation", "Thanks for contacting {{BUSINESS_NAME}}!", 
+       "<html><body><h2>Hi {{NAME}}</h2><p>Thank you for reaching out to {{BUSINESS_NAME}}. We received your submission and will respond within 24 hours.</p><div style='background:#f5f5f5;padding:15px;margin:15px 0'><strong>Your Details:</strong><br>{{FORM_DATA}}</div><p>Best regards,<br>{{BUSINESS_NAME}} Team</p></body></html>",
+       "Hi {{NAME}},\n\nThank you for contacting {{BUSINESS_NAME}}. We received your submission and will respond within 24 hours.\n\nYour details:\n{{FORM_DATA}}\n\nBest regards,\n{{BUSINESS_NAME}} Team",
+       "Always", "YES", "0", ""],
+      ["lead", "Lead Capture", "Welcome! Your lead is hot", 
+       "<html><body><h2 style='color:#34A853'>Lead Captured!</h2><p>Hi {{NAME}},</p><p>Thanks for your interest in {{BUSINESS_NAME}}. A team member will reach out shortly.</p><p>What you shared:</p><div style='background:#f5f5f5;padding:15px'>{{FORM_DATA}}</div><p>Talk soon!<br>{{BUSINESS_NAME}}</p></body></html>",
+       "Hi {{NAME}},\n\nThanks for your interest in {{BUSINESS_NAME}}. A team member will contact you shortly.\n\nWhat you shared:\n{{FORM_DATA}}\n\nTalk soon,\n{{BUSINESS_NAME}}",
+       "form_type=lead OR source=landing_page", "YES", "0", ""],
+      ["support", "Support Ticket", "Ticket #{{TICKET_ID}} - We are on it!", 
+       "<html><body><h2 style='color:#FBBC04'>Support Ticket Created</h2><p>Hi {{NAME}},</p><p>Your support request has been logged. Ticket number:</p><div style='background:#FFF8E1;border:2px solid #FBBC04;padding:20px;text-align:center;font-size:24px;font-weight:bold'>#{{TICKET_ID}}</div><p><strong>Issue Summary:</strong></p><div style='background:#f5f5f5;padding:15px'>{{FORM_DATA}}</div><p>Expected response: <strong>4 hours</strong> (business days)<br>Priority: {{PRIORITY}}</p></body></html>",
+       "Hi {{NAME}},\n\nYour support ticket #{{TICKET_ID}} has been created.\n\nIssue Summary:\n{{FORM_DATA}}\n\nExpected response: 4 hours (business days)\nPriority: {{PRIORITY}}",
+       "form_type=support OR category=help OR subject contains bug", "YES", "0", ""],
+      ["urgent", "Urgent Response", "URGENT: Your request is being escalated", 
+       "<html><body><h2 style='color:#EA4335'>URGENT - Escalated</h2><p>Hi {{NAME}},</p><div style='background:#FCE8E6;border:2px solid #EA4335;padding:20px'><strong>Your submission has been flagged as URGENT and escalated to our senior team.</strong><br>A manager will contact you within <strong>1 hour</strong>.</div><p><strong>Your Details:</strong></p><div style='background:#f5f5f5;padding:15px'>{{FORM_DATA}}</div><p>Direct line: {{REPLY_TO_EMAIL}}</p></body></html>",
+       "URGENT: Your request has been escalated to our senior team. A manager will contact you within 1 hour.\n\nDetails:\n{{FORM_DATA}}\n\nDirect line: {{REPLY_TO_EMAIL}}",
+       "priority=urgent OR category=urgent OR subject contains urgent OR body contains urgent", "YES", "0", ""],
+      ["newsletter", "Newsletter Signup", "Welcome to the {{BUSINESS_NAME}} newsletter!", 
+       "<html><body><h2 style='color:#9C27B0'>You are In!</h2><p>Hi {{NAME}},</p><p>Welcome to the {{BUSINESS_NAME}} newsletter. You will receive our best insights weekly.</p><ul><li>Weekly industry insights</li><li>Exclusive offers</li><li>Early access to new features</li></ul><p>Thanks for subscribing!</p></body></html>",
+       "Welcome to the {{BUSINESS_NAME}} newsletter! You will receive weekly insights, exclusive offers, and early access. Thanks for subscribing!",
+       "form_type=newsletter OR source=subscribe OR category=newsletter", "YES", "0", ""],
+    ];
+    sheet.getRange(1, 1, data.length, 9).setValues(data);
+    sheet.getRange(1, 1, 1, 9).mergeAcross().setBackground(COLORS.HEADER_BG).setFontColor(COLORS.HEADER_TEXT).setFontSize(14).setFontWeight("bold").setHorizontalAlignment("center");
+    sheet.getRange(3, 1, 1, 9).setBackground(COLORS.INFO).setFontColor(COLORS.HEADER_TEXT).setFontWeight("bold");
+    sheet.setColumnWidth(1, 15); sheet.setColumnWidth(2, 20); sheet.setColumnWidth(3, 35); sheet.setColumnWidth(4, 50); sheet.setColumnWidth(5, 40); sheet.setColumnWidth(6, 35); sheet.setColumnWidth(7, 10); sheet.setColumnWidth(8, 12); sheet.setColumnWidth(9, 15);
+    logInfo("Templates sheet built");
+  } catch (e) { logError("buildTemplatesSheet", e); }
+}
+
+function buildProcessedKeysSheet(ss) {
+  try {
+    let sheet = ss.getSheetByName(SHEETS.PROCESSED_KEYS);
+    if (!sheet) { sheet = ss.insertSheet(SHEETS.PROCESSED_KEYS); } else { sheet.clear(); }
+    const data = [
+      ["PROCESSED KEYS (Duplicate Prevention)", "", "", "", "", ""],
+      ["", "", "", "", "", ""],
+      ["Key Hash", "Timestamp", "Email", "Status", "Template Used", "Error (if any)"],
+    ];
+    sheet.getRange(1, 1, data.length, 6).setValues(data);
+    sheet.getRange(1, 1, 1, 6).mergeAcross().setBackground(COLORS.HEADER_BG).setFontColor(COLORS.HEADER_TEXT).setFontSize(14).setFontWeight("bold").setHorizontalAlignment("center");
+    sheet.getRange(3, 1, 1, 6).setBackground(COLORS.INFO).setFontColor(COLORS.HEADER_TEXT).setFontWeight("bold");
+    sheet.setColumnWidths(1, 30, 20, 15, 20, 30);
+    logInfo("Processed Keys sheet built");
+  } catch (e) { logError("buildProcessedKeysSheet", e); }
+}
+
+function buildAuditLogSheet(ss) {
+  try {
+    let sheet = ss.getSheetByName(SHEETS.AUDIT_LOG);
+    if (!sheet) { sheet = ss.insertSheet(SHEETS.AUDIT_LOG); } else { sheet.clear(); }
+    const data = [
+      ["AUDIT LOG", "", "", "", "", "", "", "", ""],
+      ["", "", "", "", "", "", "", "", ""],
+      ["Timestamp", "Event Type", "Form ID", "Response ID", "Email", "Template", "Status", "Details", "Duration (ms)"],
+    ];
+    sheet.getRange(1, 1, data.length, 9).setValues(data);
+    sheet.getRange(1, 1, 1, 9).mergeAcross().setBackground(COLORS.HEADER_BG).setFontColor(COLORS.HEADER_TEXT).setFontSize(14).setFontWeight("bold").setHorizontalAlignment("center");
+    sheet.getRange(3, 1, 1, 9).setBackground(COLORS.INFO).setFontColor(COLORS.HEADER_TEXT).setFontWeight("bold");
+    sheet.setColumnWidths(1, 20, 15, 15, 25, 15, 15, 40, 12);
+    logInfo("Audit Log sheet built");
+  } catch (e) { logError("buildAuditLogSheet", e); }
+}
+
+function buildErrorLogSheet(ss) {
+  try {
+    let sheet = ss.getSheetByName(SHEETS.ERROR_LOG);
+    if (!sheet) { sheet = ss.insertSheet(SHEETS.ERROR_LOG); } else { sheet.clear(); }
+    const data = [
+      ["ERROR LOG", "", "", "", "", ""],
+      ["", "", "", "", "", ""],
+      ["Timestamp", "Function", "Error Message", "Stack Trace", "Severity", "Resolved"],
+    ];
+    sheet.getRange(1, 1, data.length, 6).setValues(data);
+    sheet.getRange(1, 1, 1, 6).mergeAcross().setBackground(COLORS.ERROR).setFontColor(COLORS.HEADER_TEXT).setFontSize(14).setFontWeight("bold").setHorizontalAlignment("center");
+    sheet.getRange(3, 1, 1, 6).setBackground(COLORS.ERROR).setFontColor(COLORS.HEADER_TEXT).setFontWeight("bold");
+    sheet.setColumnWidths(1, 20, 20, 40, 30, 12);
+    logInfo("Error Log sheet built");
+  } catch (e) { logError("buildErrorLogSheet", e); }
+}
+
+function buildAnalyticsSheet(ss) {
+  try {
+    let sheet = ss.getSheetByName(SHEETS.ANALYTICS);
+    if (!sheet) { sheet = ss.insertSheet(SHEETS.ANALYTICS); } else { sheet.clear(); }
+    const data = [
+      ["FORM HANDLER ANALYTICS", "", "", ""],
+      ["", "", "", ""],
+      ["METRIC", "VALUE", "TREND", "LAST UPDATED"],
+      ["Total Submissions", "=COUNTA('Form Responses'!A:A)-1", "up", "=NOW()"],
+      ["Total Emails Sent", "=COUNTIF('Audit Log'!G:G,"SENT")", "up", "=NOW()"],
+      ["Success Rate", "=IF(COUNTA('Audit Log'!A:A)>1,ROUND(COUNTIF('Audit Log'!G:G,"SENT")/(COUNTA('Audit Log'!A:A)-1)*100,1)&"%","0%")", "stable", "=NOW()"],
+      ["Failed Sends", "=COUNTIF('Audit Log'!G:G,"FAILED")", "down", "=NOW()"],
+      ["Duplicate Blocks", "=COUNTIF('Audit Log'!G:G,"DUPLICATE")", "down", "=NOW()"],
+      ["Spam Blocks", "=COUNTIF('Audit Log'!G:G,"SPAM")", "down", "=NOW()"],
+      ["Avg Processing Time (ms)", "=IF(COUNTA('Audit Log'!A:A)>1,ROUND(AVERAGE('Audit Log'!I2:I),0),"N/A")", "stable", "=NOW()"],
+      ["", "", "", ""],
+      ["TOP TEMPLATES", "", "", ""],
+      ["Template", "Usage Count", "Success Rate", ""],
+      ["=UNIQUE('Email Templates'!A4:A)", "=COUNTIF('Audit Log'!F:F,A15)", "=IF(COUNTIF('Audit Log'!F:F,A15)>0,ROUND(COUNTIFS('Audit Log'!F:F,A15,'Audit Log'!G:G,"SENT")/COUNTIF('Audit Log'!F:F,A15)*100,1)&"%","0%")", ""],
+    ];
+    sheet.getRange(1, 1, data.length, 4).setValues(data);
+    sheet.getRange(1, 1, 1, 4).mergeAcross().setBackground(COLORS.HEADER_BG).setFontColor(COLORS.HEADER_TEXT).setFontSize(14).setFontWeight("bold").setHorizontalAlignment("center");
+    [3, 13].forEach(row => { sheet.getRange(row, 1, 1, 4).mergeAcross().setBackground(COLORS.INFO).setFontColor(COLORS.HEADER_TEXT).setFontWeight("bold"); });
+    sheet.setColumnWidths(1, 30, 15, 15, 20);
+    logInfo("Analytics sheet built");
+  } catch (e) { logError("buildAnalyticsSheet", e); }
+}
+
+function buildAdminAlertsSheet(ss) {
+  try {
+    let sheet = ss.getSheetByName(SHEETS.ADMIN_ALERTS);
+    if (!sheet) { sheet = ss.insertSheet(SHEETS.ADMIN_ALERTS); } else { sheet.clear(); }
+    const data = [
+      ["ADMIN ALERT CONFIGURATION", "", "", "", ""],
+      ["", "", "", "", ""],
+      ["Alert Type", "Trigger Condition", "Recipients", "Email Subject", "Active"],
+      ["new_lead", "form_type=lead OR source=landing_page", "{{ADMIN_EMAILS}}", "New Lead: {{NAME}} from {{COMPANY}}", "YES"],
+      ["new_support", "form_type=support OR category=help", "{{ADMIN_EMAILS}}", "New Support Ticket #{{TICKET_ID}}", "YES"],
+      ["urgent_flag", "priority=urgent OR body contains urgent", "{{ADMIN_EMAILS}}", "URGENT: Immediate attention required", "YES"],
+      ["high_value", "budget>50000 OR amount>1000", "{{ADMIN_EMAILS}}", "High-Value Lead: {{NAME}} - {{BUDGET}}", "YES"],
+      ["spam_detected", "spam_score>{{MAX_SPAM_SCORE}}", "{{ADMIN_EMAILS}}", "Spam Blocked: {{EMAIL}}", "YES"],
+      ["daily_digest", "time=daily_9am", "{{ADMIN_EMAILS}}", "Daily Form Digest - {{DATE}}", "YES"],
+    ];
+    sheet.getRange(1, 1, data.length, 5).setValues(data);
+    sheet.getRange(1, 1, 1, 5).mergeAcross().setBackground(COLORS.HEADER_BG).setFontColor(COLORS.HEADER_TEXT).setFontSize(14).setFontWeight("bold").setHorizontalAlignment("center");
+    sheet.getRange(3, 1, 1, 5).setBackground(COLORS.INFO).setFontColor(COLORS.HEADER_TEXT).setFontWeight("bold");
+    sheet.setColumnWidths(1, 15, 30, 30, 35, 10);
+    logInfo("Admin Alerts sheet built");
+  } catch (e) { logError("buildAdminAlertsSheet", e); }
+}
+
+function buildFormResponsesSheet(ss) {
+  try {
+    let sheet = ss.getSheetByName(SHEETS.FORM_RESPONSES);
+    if (!sheet) { sheet = ss.insertSheet(SHEETS.FORM_RESPONSES); } else { sheet.clear(); }
+    const data = [
+      ["FORM RESPONSES", "", "", "", "", "", "", "", "", "", "", ""],
+      ["", "", "", "", "", "", "", "", "", "", "", ""],
+      ["Timestamp", "Email", "Name", "Subject", "Message", "Category", "Priority", "Source", "Email Sent", "Template Used", "Spam Score", "Processing Status"],
+    ];
+    sheet.getRange(1, 1, data.length, 12).setValues(data);
+    sheet.getRange(1, 1, 1, 12).mergeAcross().setBackground(COLORS.HEADER_BG).setFontColor(COLORS.HEADER_TEXT).setFontSize(14).setFontWeight("bold").setHorizontalAlignment("center");
+    sheet.getRange(3, 1, 1, 12).setBackground(COLORS.INFO).setFontColor(COLORS.HEADER_TEXT).setFontWeight("bold");
+    const categoryRule = SpreadsheetApp.newDataValidation().requireValueInList(["general", "lead", "support", "newsletter", "urgent", "feedback"], true).build();
+    const priorityRule = SpreadsheetApp.newDataValidation().requireValueInList(["low", "normal", "high", "urgent"], true).build();
+    const sentRule = SpreadsheetApp.newDataValidation().requireValueInList(["PENDING", "SENT", "FAILED", "DUPLICATE", "SPAM", "RETRY"], true).build();
+    const statusRule = SpreadsheetApp.newDataValidation().requireValueInList(["NEW", "PROCESSING", "DONE", "ERROR"], true).build();
+    sheet.getRange(4, 6, 1000, 1).setDataValidation(categoryRule);
+    sheet.getRange(4, 7, 1000, 1).setDataValidation(priorityRule);
+    sheet.getRange(4, 9, 1000, 1).setDataValidation(sentRule);
+    sheet.getRange(4, 12, 1000, 1).setDataValidation(statusRule);
+    const rules = [
+      SpreadsheetApp.newConditionalFormatRule().whenTextEqualTo("SENT").setBackground(COLORS.SUCCESS).setRanges([sheet.getRange(4, 9, 1000, 1)]).build(),
+      SpreadsheetApp.newConditionalFormatRule().whenTextEqualTo("FAILED").setBackground(COLORS.ERROR).setRanges([sheet.getRange(4, 9, 1000, 1)]).build(),
+      SpreadsheetApp.newConditionalFormatRule().whenTextEqualTo("DUPLICATE").setBackground(COLORS.NEUTRAL).setRanges([sheet.getRange(4, 9, 1000, 1)]).build(),
+      SpreadsheetApp.newConditionalFormatRule().whenTextEqualTo("SPAM").setBackground(COLORS.ERROR).setFontColor(COLORS.HEADER_TEXT).setRanges([sheet.getRange(4, 9, 1000, 1)]).build(),
+      SpreadsheetApp.newConditionalFormatRule().whenTextEqualTo("urgent").setBackground(COLORS.ERROR).setFontColor(COLORS.HEADER_TEXT).setRanges([sheet.getRange(4, 7, 1000, 1)]).build(),
+      SpreadsheetApp.newConditionalFormatRule().whenTextEqualTo("high").setBackground(COLORS.WARNING).setRanges([sheet.getRange(4, 7, 1000, 1)]).build(),
+    ];
+    sheet.setConditionalFormatRules(rules);
+    sheet.setColumnWidths(1, 18, 25, 20, 25, 35, 15, 12, 15, 12, 15, 12, 18);
+    logInfo("Form Responses sheet built");
+  } catch (e) { logError("buildFormResponsesSheet", e); }
+}
+
+function linkFormToSheet(ss) {
+  try {
+    const existingForms = FormApp.getFormsByDestination(FormApp.DestinationType.SPREADSHEET, ss.getId());
+    if (existingForms.length > 0) { logInfo("Form already linked: " + existingForms[0].getPublishedUrl()); return existingForms[0]; }
+    const form = FormApp.create(CONFIG.BUSINESS_NAME + " - Contact Form");
+    form.setDestination(FormApp.DestinationType.SPREADSHEET, ss.getId());
+    form.setConfirmationMessage("Thank you! You will receive a confirmation email shortly.");
+    form.setCollectEmail(true);
+    form.addTextItem().setTitle("Name").setRequired(true);
+    form.addTextItem().setTitle("Subject").setRequired(false);
+    form.addParagraphTextItem().setTitle("Message").setRequired(true);
+    const categoryItem = form.addMultipleChoiceItem().setTitle("Category");
+    categoryItem.setChoiceValues(["general", "lead", "support", "newsletter", "urgent", "feedback"]);
+    const priorityItem = form.addMultipleChoiceItem().setTitle("Priority");
+    priorityItem.setChoiceValues(["low", "normal", "high", "urgent"]);
+    form.addTextItem().setTitle("Source").setHelpText("Where did you hear about us? (optional)").setRequired(false);
+    logInfo("New form created and linked: " + form.getPublishedUrl());
+    return form;
+  } catch (e) { logError("linkFormToSheet", e); return null; }
+}
+
+function installFormTriggers() {
+  try {
+    const triggers = ScriptApp.getProjectTriggers();
+    triggers.forEach(trigger => {
+      if (trigger.getHandlerFunction() === "onFormSubmitHandler" || trigger.getHandlerFunction() === "retryFailedEmails" || trigger.getHandlerFunction() === "sendDailyDigest") {
+        ScriptApp.deleteTrigger(trigger);
+      }
+    });
+    ScriptApp.newTrigger("onFormSubmitHandler").forSpreadsheet(SpreadsheetApp.getActive()).onFormSubmit().create();
+    ScriptApp.newTrigger("retryFailedEmails").timeBased().everyMinutes(15).create();
+    ScriptApp.newTrigger("sendDailyDigest").timeBased().everyDays(1).atHour(9).create();
+    logInfo("Triggers installed: onFormSubmit, retry (15min), daily digest (9AM)");
+  } catch (e) { logError("installFormTriggers", e); }
+}
+
+function onFormSubmitHandler(e) {
+  const startTime = Date.now();
+  const lock = LockService.getScriptLock();
+  try {
+    if (!lock.tryLock(30000)) { logError("onFormSubmitHandler", new Error("Could not acquire lock")); return; }
+    const ss = getOrCreateSpreadsheet();
+    if (!ss) throw new Error("Spreadsheet not accessible");
+    const namedValues = e.namedValues;
+    const responseRow = e.range.getRow();
+    const email = safeGet(namedValues, "Email Address") || safeGet(namedValues, "Email") || "";
+    const name = safeGet(namedValues, "Name") || safeGet(namedValues, "Full Name") || "Valued Customer";
+    const subject = safeGet(namedValues, "Subject") || "No Subject";
+    const message = safeGet(namedValues, "Message") || safeGet(namedValues, "Description") || "";
+    const category = safeGet(namedValues, "Category") || "general";
+    const priority = safeGet(namedValues, "Priority") || "normal";
+    const source = safeGet(namedValues, "Source") || "direct";
+    const timestamp = safeGet(namedValues, "Timestamp") || new Date().toISOString();
+    const keyHash = Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, email + "|" + timestamp + "|" + subject).map(function(byte) { return (byte < 0 ? byte + 256 : byte).toString(16).padStart(2, '0'); }).join('');
+    if (isDuplicateKey(keyHash)) { logAudit(timestamp, "DUPLICATE_BLOCK", "", keyHash, email, "", "DUPLICATE", "Duplicate key detected", Date.now() - startTime); updateResponseStatus(ss, responseRow, "DUPLICATE", "", 0, "DUPLICATE"); return; }
+    if (CONFIG.REQUIRE_EMAIL_VALIDATION && !isValidEmail(email)) { logAudit(timestamp, "VALIDATION_FAIL", "", keyHash, email, "", "FAILED", "Invalid email format", Date.now() - startTime); updateResponseStatus(ss, responseRow, "FAILED", "", 0, "INVALID_EMAIL"); return; }
+    const spamScore = calculateSpamScore(name, subject, message, email);
+    if (spamScore > CONFIG.MAX_SPAM_SCORE) { logAudit(timestamp, "SPAM_BLOCK", "", keyHash, email, "", "SPAM", "Spam score: " + spamScore, Date.now() - startTime); updateResponseStatus(ss, responseRow, "SPAM", "", spamScore, "SPAM_DETECTED"); sendAdminAlert("spam_detected", {email: email, spamScore: spamScore, name: name}); return; }
+    if (isRecentDuplicate(email)) { logAudit(timestamp, "RECENT_DUPLICATE", "", keyHash, email, "", "DUPLICATE", "Recent submission from same email", Date.now() - startTime); updateResponseStatus(ss, responseRow, "DUPLICATE", "", 0, "RECENT_DUPLICATE"); return; }
+    const template = selectTemplate(namedValues, category, priority, subject, message);
+    const formData = formatFormDataForEmail(namedValues);
+    const ticketId = "TKT-" + Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyyMMdd") + "-" + Math.floor(Math.random() * 10000);
+    const variables = { NAME: name, EMAIL: email, SUBJECT: subject, MESSAGE: message, CATEGORY: category, PRIORITY: priority, SOURCE: source, BUSINESS_NAME: CONFIG.BUSINESS_NAME, REPLY_TO_EMAIL: CONFIG.REPLY_TO_EMAIL, YEAR: new Date().getFullYear(), FORM_DATA: formData, TICKET_ID: ticketId, TIMESTAMP: timestamp };
+    let emailStatus = "FAILED";
+    let templateUsed = template.id;
+    if (!CONFIG.ENABLE_PREVIEW_MODE) {
+      const emailResult = sendTemplatedEmail(email, template, variables);
+      emailStatus = emailResult.success ? "SENT" : "FAILED";
+      if (!emailResult.success && emailResult.retryable) { emailStatus = "RETRY"; queueForRetry(responseRow, keyHash, email, template.id, variables); }
+    } else { emailStatus = "PREVIEW"; templateUsed = "PREVIEW_MODE"; }
+    if (CONFIG.SEND_ADMIN_NOTIFICATIONS && shouldNotifyAdmin(category, priority)) { sendAdminAlert("new_" + category, { name: name, email: email, subject: subject, message: message, category: category, priority: priority, source: source, ticketId: ticketId, formData: formData }); }
+    recordProcessedKey(keyHash, email, emailStatus, templateUsed, "");
+    updateResponseStatus(ss, responseRow, emailStatus, templateUsed, spamScore, "DONE");
+    logAudit(timestamp, "FORM_SUBMIT", "", keyHash, email, templateUsed, emailStatus, "Category: " + category + ", Priority: " + priority, Date.now() - startTime);
+    updateSettingsCounters(ss);
+    logInfo("Form submission processed for: " + email + " (Status: " + emailStatus + ")");
+  } catch (error) { logError("onFormSubmitHandler", error); logAudit(new Date().toISOString(), "ERROR", "", "", "", "", "FAILED", error.message, Date.now() - startTime); } finally { lock.releaseLock(); }
+}
+
+function sendTemplatedEmail(recipient, template, variables) {
+  try {
+    const subject = renderTemplate(template.subject, variables);
+    const htmlBody = renderTemplate(template.htmlBody, variables);
+    const plainBody = renderTemplate(template.plainBody, variables);
+    const options = { htmlBody: htmlBody, name: CONFIG.EMAIL_FROM_NAME, replyTo: CONFIG.REPLY_TO_EMAIL };
+    MailApp.sendEmail(recipient, subject, plainBody, options);
+    return { success: true, retryable: false };
+  } catch (e) { logError("sendTemplatedEmail", e); const retryable = e.message.includes("quota") || e.message.includes("rate") || e.message.includes("timeout") || e.message.includes("temporary"); return { success: false, retryable: retryable, error: e.message }; }
+}
+
+function renderTemplate(template, variables) {
+  let result = template;
+  for (const key in variables) { const regex = new RegExp("{{" + key + "}}", "g"); result = result.replace(regex, variables[key] || ""); }
+  result = result.replace(/{{[A-Z_]+}}/g, "");
+  return result;
+}
+
+function selectTemplate(namedValues, category, priority, subject, message) {
+  try {
+    const ss = getOrCreateSpreadsheet();
+    const templateSheet = ss.getSheetByName(SHEETS.TEMPLATES);
+    if (!templateSheet) return getDefaultTemplate();
+    const data = templateSheet.getDataRange().getValues();
+    for (let i = 3; i < data.length; i++) {
+      if (data[i][6] !== "YES") continue;
+      const conditions = (data[i][5] || "").toLowerCase();
+      if (conditions.includes("form_type=" + category.toLowerCase()) || conditions.includes("category=" + category.toLowerCase()) || (priority === "urgent" && conditions.includes("priority=urgent")) || (subject.toLowerCase().includes("urgent") && conditions.includes("subject contains urgent")) || (message.toLowerCase().includes("urgent") && conditions.includes("body contains urgent"))) {
+        return { id: data[i][0], name: data[i][1], subject: data[i][2], htmlBody: data[i][3], plainBody: data[i][4] };
+      }
+    }
+    const lowerSubject = subject.toLowerCase();
+    const lowerMessage = message.toLowerCase();
+    for (let i = 3; i < data.length; i++) {
+      if (data[i][6] !== "YES") continue;
+      const conditions = (data[i][5] || "").toLowerCase();
+      if ((conditions.includes("newsletter") && (lowerSubject.includes("subscribe") || lowerMessage.includes("newsletter"))) || (conditions.includes("support") && (lowerSubject.includes("help") || lowerSubject.includes("bug") || lowerMessage.includes("issue"))) || (conditions.includes("lead") && (lowerSubject.includes("interested") || lowerMessage.includes("quote") || lowerMessage.includes("price")))) {
+        return { id: data[i][0], name: data[i][1], subject: data[i][2], htmlBody: data[i][3], plainBody: data[i][4] };
+      }
+    }
+    return getDefaultTemplate();
+  } catch (e) { logError("selectTemplate", e); return getDefaultTemplate(); }
+}
+
+function getDefaultTemplate() {
+  return { id: "default", name: "Default Confirmation", subject: "Thanks for contacting {{BUSINESS_NAME}}!", htmlBody: "<p>Hi {{NAME}},</p><p>Thank you for reaching out. We will get back to you within 24 hours.</p><p>{{FORM_DATA}}</p>", plainBody: "Hi {{NAME}},\n\nThank you for reaching out. We will get back to you within 24 hours.\n\n{{FORM_DATA}}" };
+}
+
+function sendAdminAlert(alertType, data) {
+  try {
+    const ss = getOrCreateSpreadsheet();
+    const alertSheet = ss.getSheetByName(SHEETS.ADMIN_ALERTS);
+    if (!alertSheet) return;
+    const alertData = alertSheet.getDataRange().getValues();
+    let alertConfig = null;
+    for (let i = 3; i < alertData.length; i++) { if (alertData[i][0] === alertType && alertData[i][4] === "YES") { alertConfig = { type: alertData[i][0], condition: alertData[i][1], recipients: alertData[i][2], subject: alertData[i][3] }; break; } }
+    if (!alertConfig) return;
+    let recipients = CONFIG.ADMIN_EMAILS;
+    if (alertConfig.recipients.includes("{{ADMIN_EMAILS}}")) { recipients = CONFIG.ADMIN_EMAILS; } else { recipients = alertConfig.recipients.split(",").map(e => e.trim()); }
+    const adminVars = { NAME: data.name || "Unknown", EMAIL: data.email || "", SUBJECT: data.subject || "", MESSAGE: data.message || "", CATEGORY: data.category || "", PRIORITY: data.priority || "", SOURCE: data.source || "", TICKET_ID: data.ticketId || "", BUSINESS_NAME: CONFIG.BUSINESS_NAME, DATE: Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd"), TIME: Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "HH:mm:ss"), FORM_DATA: data.formData || "", BUDGET: data.budget || "", SPAM_SCORE: data.spamScore || "0" };
+    const subject = renderTemplate(alertConfig.subject, adminVars);
+    let htmlBody = "<html><body><h2>Admin Alert: " + alertType.replace(/_/g, ' ').toUpperCase() + "</h2><p><strong>New form submission requires attention.</strong></p><table style='width:100%;border-collapse:collapse'><tr><td style='padding:10px;border-bottom:1px solid #ddd;font-weight:bold;width:30%'>Name</td><td style='padding:10px;border-bottom:1px solid #ddd'>" + adminVars.NAME + "</td></tr><tr><td style='padding:10px;border-bottom:1px solid #ddd;font-weight:bold'>Email</td><td style='padding:10px;border-bottom:1px solid #ddd'>" + adminVars.EMAIL + "</td></tr><tr><td style='padding:10px;border-bottom:1px solid #ddd;font-weight:bold'>Subject</td><td style='padding:10px;border-bottom:1px solid #ddd'>" + adminVars.SUBJECT + "</td></tr><tr><td style='padding:10px;border-bottom:1px solid #ddd;font-weight:bold'>Category</td><td style='padding:10px;border-bottom:1px solid #ddd'>" + adminVars.CATEGORY + "</td></tr><tr><td style='padding:10px;border-bottom:1px solid #ddd;font-weight:bold'>Priority</td><td style='padding:10px;border-bottom:1px solid #ddd'><strong style='color:" + (adminVars.PRIORITY === 'urgent' ? '#EA4335' : '#333') + "'>" + adminVars.PRIORITY + "</strong></td></tr><tr><td style='padding:10px;border-bottom:1px solid #ddd;font-weight:bold'>Source</td><td style='padding:10px;border-bottom:1px solid #ddd'>" + adminVars.SOURCE + "</td></tr><tr><td style='padding:10px;border-bottom:1px solid #ddd;font-weight:bold'>Ticket ID</td><td style='padding:10px;border-bottom:1px solid #ddd'>" + adminVars.TICKET_ID + "</td></tr><tr><td style='padding:10px;border-bottom:1px solid #ddd;font-weight:bold'>Timestamp</td><td style='padding:10px;border-bottom:1px solid #ddd'>" + adminVars.DATE + " " + adminVars.TIME + "</td></tr></table>";
+    if (CONFIG.INCLUDE_FORM_DATA_IN_ADMIN_EMAIL && data.formData) { htmlBody += "<h3>Full Form Data:</h3><pre style='background:#f5f5f5;padding:15px;overflow:auto'>" + data.formData + "</pre>"; }
+    htmlBody += "<p style='margin-top:30px;color:#666;font-size:12px'>This is an automated alert from " + CONFIG.BUSINESS_NAME + " Form Handler.</p></body></html>";
+    const plainBody = "Admin Alert: " + alertType + "\n\nName: " + adminVars.NAME + "\nEmail: " + adminVars.EMAIL + "\nSubject: " + adminVars.SUBJECT + "\nCategory: " + adminVars.CATEGORY + "\nPriority: " + adminVars.PRIORITY + "\n\nView full details in the spreadsheet.";
+    recipients.forEach(recipient => { if (isValidEmail(recipient)) { MailApp.sendEmail(recipient, subject, plainBody, { htmlBody: htmlBody, name: CONFIG.BUSINESS_NAME + " Alerts" }); } });
+    logInfo("Admin alert sent: " + alertType + " to " + recipients.length + " recipients");
+  } catch (e) { logError("sendAdminAlert", e); }
+}
+
+function shouldNotifyAdmin(category, priority) {
+  const notifyTypes = CONFIG.ADMIN_NOTIFY_ON_TYPES;
+  return notifyTypes.includes(category) || notifyTypes.includes(priority) || priority === "urgent";
+}
+
+function isValidEmail(email) { const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/; return emailRegex.test(email); }
+
+function calculateSpamScore(name, subject, message, email) {
+  let score = 0;
+  const lowerName = name.toLowerCase(); const lowerSubject = subject.toLowerCase(); const lowerMessage = message.toLowerCase(); const lowerEmail = email.toLowerCase();
+  const spamPatterns = ["viagra", "casino", "lottery", "winner", "million dollars", "nigerian prince", "click here", "act now", "limited time", "free money", "make money fast", "weight loss", "miracle", "guaranteed", "no obligation", "risk free", "crypto investment", "bitcoin", "forex", "binary options", "loan approval"];
+  spamPatterns.forEach(pattern => { if (lowerSubject.includes(pattern) || lowerMessage.includes(pattern)) score += 2; });
+  if (lowerEmail.includes("temp") || lowerEmail.includes("throwaway") || lowerEmail.includes("mailinator") || lowerEmail.includes("guerrilla")) score += 3;
+  const capsRatio = (subject.replace(/[^A-Z]/g, "").length / Math.max(subject.length, 1)); if (capsRatio > 0.5) score += 2;
+  const exclamationCount = (message.match(/!/g) || []).length; if (exclamationCount > 5) score += 1;
+  if (message.length < 10) score += 1; if (message.length > 5000) score += 1;
+  const urlCount = (message.match(/https?:\/\//g) || []).length; if (urlCount > 3) score += 2;
+  return score;
+}
+
+function isDuplicateKey(keyHash) {
+  try {
+    const ss = getOrCreateSpreadsheet();
+    const sheet = ss.getSheetByName(SHEETS.PROCESSED_KEYS);
+    if (!sheet) return false;
+    const data = sheet.getDataRange().getValues();
+    for (let i = 2; i < data.length; i++) { if (data[i][0] === keyHash) return true; }
+    return false;
+  } catch (e) { logError("isDuplicateKey", e); return false; }
+}
+
+function isRecentDuplicate(email) {
+  try {
+    const ss = getOrCreateSpreadsheet();
+    const sheet = ss.getSheetByName(SHEETS.PROCESSED_KEYS);
+    if (!sheet) return false;
+    const cutoff = new Date(Date.now() - CONFIG.BLOCK_DUPLICATE_EMAILS_WITHIN_MINUTES * 60000);
+    const data = sheet.getDataRange().getValues();
+    for (let i = 2; i < data.length; i++) { if (data[i][2] === email && new Date(data[i][1]) > cutoff) return true; }
+    return false;
+  } catch (e) { logError("isRecentDuplicate", e); return false; }
+}
+
+function recordProcessedKey(keyHash, email, status, templateUsed, error) {
+  try {
+    const ss = getOrCreateSpreadsheet();
+    const sheet = ss.getSheetByName(SHEETS.PROCESSED_KEYS);
+    if (!sheet) return;
+    sheet.appendRow([keyHash, new Date(), email, status, templateUsed, error]);
+  } catch (e) { logError("recordProcessedKey", e); }
+}
+
+function queueForRetry(row, keyHash, email, templateId, variables) {
+  try {
+    const props = PropertiesService.getScriptProperties();
+    const retryQueue = JSON.parse(props.getProperty("RETRY_QUEUE") || "[]");
+    retryQueue.push({ row: row, keyHash: keyHash, email: email, templateId: templateId, variables: variables, attempts: 0, lastAttempt: new Date().toISOString() });
+    props.setProperty("RETRY_QUEUE", JSON.stringify(retryQueue));
+    logInfo("Queued for retry: " + email);
+  } catch (e) { logError("queueForRetry", e); }
+}
+
+function retryFailedEmails() {
+  try {
+    const props = PropertiesService.getScriptProperties();
+    const retryQueue = JSON.parse(props.getProperty("RETRY_QUEUE") || "[]");
+    if (retryQueue.length === 0) return;
+    const ss = getOrCreateSpreadsheet();
+    const newQueue = [];
+    retryQueue.forEach(item => {
+      if (item.attempts >= CONFIG.MAX_RETRY_ATTEMPTS) { updateResponseStatus(ss, item.row, "FAILED", item.templateId, 0, "MAX_RETRIES"); logAudit(new Date().toISOString(), "MAX_RETRIES", "", item.keyHash, item.email, item.templateId, "FAILED", "Max retry attempts reached", 0); return; }
+      const lastAttempt = new Date(item.lastAttempt);
+      const backoffMinutes = CONFIG.RETRY_BACKOFF_MINUTES[Math.min(item.attempts, CONFIG.RETRY_BACKOFF_MINUTES.length - 1)];
+      const nextAttemptTime = new Date(lastAttempt.getTime() + backoffMinutes * 60000);
+      if (new Date() < nextAttemptTime) { newQueue.push(item); return; }
+      try {
+        const template = getTemplateById(item.templateId);
+        const result = sendTemplatedEmail(item.email, template, item.variables);
+        if (result.success) { updateResponseStatus(ss, item.row, "SENT", item.templateId, 0, "DONE"); recordProcessedKey(item.keyHash, item.email, "SENT", item.templateId, ""); logAudit(new Date().toISOString(), "RETRY_SUCCESS", "", item.keyHash, item.email, item.templateId, "SENT", "Retry succeeded", 0); }
+        else if (result.retryable) { item.attempts++; item.lastAttempt = new Date().toISOString(); newQueue.push(item); logAudit(new Date().toISOString(), "RETRY_QUEUED", "", item.keyHash, item.email, item.templateId, "RETRY", "Re-queued", 0); }
+        else { updateResponseStatus(ss, item.row, "FAILED", item.templateId, 0, "PERMANENT_FAIL"); logAudit(new Date().toISOString(), "RETRY_PERMANENT", "", item.keyHash, item.email, item.templateId, "FAILED", "Non-retryable error", 0); }
+      } catch (e) { item.attempts++; item.lastAttempt = new Date().toISOString(); newQueue.push(item); logError("retryFailedEmails_single", e); }
+    });
+    props.setProperty("RETRY_QUEUE", JSON.stringify(newQueue));
+    logInfo("Retry cycle: " + (retryQueue.length - newQueue.length) + " resolved, " + newQueue.length + " remaining.");
+  } catch (e) { logError("retryFailedEmails", e); }
+}
+
+function getTemplateById(templateId) {
+  try {
+    const ss = getOrCreateSpreadsheet();
+    const sheet = ss.getSheetByName(SHEETS.TEMPLATES);
+    if (!sheet) return getDefaultTemplate();
+    const data = sheet.getDataRange().getValues();
+    for (let i = 3; i < data.length; i++) { if (data[i][0] === templateId) { return { id: data[i][0], name: data[i][1], subject: data[i][2], htmlBody: data[i][3], plainBody: data[i][4] }; } }
+    return getDefaultTemplate();
+  } catch (e) { logError("getTemplateById", e); return getDefaultTemplate(); }
+}
+
+function sendDailyDigest() {
+  try {
+    const ss = getOrCreateSpreadsheet();
+    const auditSheet = ss.getSheetByName(SHEETS.AUDIT_LOG);
+    if (!auditSheet) return;
+    const yesterday = new Date(); yesterday.setDate(yesterday.getDate() - 1);
+    const yesterdayStr = Utilities.formatDate(yesterday, Session.getScriptTimeZone(), "yyyy-MM-dd");
+    const data = auditSheet.getDataRange().getValues();
+    let sentCount = 0, failedCount = 0, duplicateCount = 0, spamCount = 0, topTemplates = {};
+    for (let i = 2; i < data.length; i++) {
+      const rowDate = Utilities.formatDate(new Date(data[i][0]), Session.getScriptTimeZone(), "yyyy-MM-dd");
+      if (rowDate === yesterdayStr) {
+        const status = data[i][6]; if (status === "SENT") sentCount++; else if (status === "FAILED") failedCount++; else if (status === "DUPLICATE") duplicateCount++; else if (status === "SPAM") spamCount++;
+        const template = data[i][5]; if (template) topTemplates[template] = (topTemplates[template] || 0) + 1;
+      }
+    }
+    const total = sentCount + failedCount + duplicateCount + spamCount;
+    const successRate = total > 0 ? Math.round((sentCount / total) * 100) : 0;
+    let templateList = "";
+    Object.entries(topTemplates).sort((a, b) => b[1] - a[1]).slice(0, 5).forEach(([t, c]) => { templateList += "<li>" + t + ": " + c + " uses</li>"; });
+    const htmlBody = "<html><body><h2>Daily Form Digest - " + yesterdayStr + "</h2><table style='width:100%;border-collapse:collapse'><tr><td style='padding:10px;border-bottom:1px solid #ddd;font-weight:bold'>Total Submissions</td><td style='padding:10px;border-bottom:1px solid #ddd'>" + total + "</td></tr><tr><td style='padding:10px;border-bottom:1px solid #ddd;font-weight:bold;color:#34A853'>Emails Sent</td><td style='padding:10px;border-bottom:1px solid #ddd;color:#34A853'>" + sentCount + "</td></tr><tr><td style='padding:10px;border-bottom:1px solid #ddd;font-weight:bold;color:#EA4335'>Failed</td><td style='padding:10px;border-bottom:1px solid #ddd;color:#EA4335'>" + failedCount + "</td></tr><tr><td style='padding:10px;border-bottom:1px solid #ddd;font-weight:bold;color:#9AA0A6'>Duplicates</td><td style='padding:10px;border-bottom:1px solid #ddd;color:#9AA0A6'>" + duplicateCount + "</td></tr><tr><td style='padding:10px;border-bottom:1px solid #ddd;font-weight:bold;color:#EA4335'>Spam Blocked</td><td style='padding:10px;border-bottom:1px solid #ddd;color:#EA4335'>" + spamCount + "</td></tr><tr><td style='padding:10px;border-bottom:1px solid #ddd;font-weight:bold'>Success Rate</td><td style='padding:10px;border-bottom:1px solid #ddd;font-weight:bold'>" + successRate + "%</td></tr></table><h3>Top Templates:</h3><ul>" + templateList + "</ul><p style='margin-top:30px;color:#666;font-size:12px'>Automated digest from " + CONFIG.BUSINESS_NAME + "</p></body></html>";
+    const plainBody = "Daily Form Digest - " + yesterdayStr + "\n\nTotal: " + total + "\nSent: " + sentCount + "\nFailed: " + failedCount + "\nDuplicates: " + duplicateCount + "\nSpam: " + spamCount + "\nSuccess Rate: " + successRate + "%";
+    CONFIG.ADMIN_EMAILS.forEach(recipient => { if (isValidEmail(recipient)) { MailApp.sendEmail(recipient, "Daily Form Digest - " + yesterdayStr, plainBody, { htmlBody: htmlBody, name: CONFIG.BUSINESS_NAME + " Digest" }); } });
+    logInfo("Daily digest sent for " + yesterdayStr);
+  } catch (e) { logError("sendDailyDigest", e); }
+}
+
+function safeGet(namedValues, key) { if (!namedValues || !namedValues[key]) return ""; const val = namedValues[key]; return Array.isArray(val) ? val[0] : val; }
+
+function formatFormDataForEmail(namedValues) {
+  let result = "";
+  for (const key in namedValues) { const val = namedValues[key]; const displayVal = Array.isArray(val) ? val.join(", ") : val; result += key + ": " + displayVal + "\n"; }
+  return result;
+}
+
+function updateResponseStatus(ss, row, emailStatus, templateUsed, spamScore, processingStatus) {
+  try {
+    const sheet = ss.getSheetByName(SHEETS.FORM_RESPONSES);
+    if (!sheet) return;
+    sheet.getRange(row, 9).setValue(emailStatus);
+    sheet.getRange(row, 10).setValue(templateUsed);
+    sheet.getRange(row, 11).setValue(spamScore);
+    sheet.getRange(row, 12).setValue(processingStatus);
+  } catch (e) { logError("updateResponseStatus", e); }
+}
+
+function updateSettingsCounters(ss) {
+  try {
+    const sheet = ss.getSheetByName(SHEETS.SETTINGS);
+    if (!sheet) return;
+    const auditSheet = ss.getSheetByName(SHEETS.AUDIT_LOG);
+    const totalSubmissions = auditSheet ? Math.max(0, auditSheet.getLastRow() - 2) : 0;
+    const totalSent = auditSheet ? auditSheet.getRange(2, 7, auditSheet.getLastRow(), 1).getValues().filter(v => v[0] === "SENT").length : 0;
+    const successRate = totalSubmissions > 0 ? Math.round((totalSent / totalSubmissions) * 100) + "%" : "0%";
+    sheet.getRange(27, 2).setValue(totalSubmissions);
+    sheet.getRange(28, 2).setValue(totalSent);
+    sheet.getRange(29, 2).setValue(successRate);
+  } catch (e) { logError("updateSettingsCounters", e); }
+}
+
+function refreshAnalytics(ss) {
+  try {
+    const sheet = ss.getSheetByName(SHEETS.ANALYTICS);
+    if (!sheet) return;
+    sheet.getRange(4, 2).setFormula("=COUNTA('Form Responses'!A:A)-1");
+    sheet.getRange(5, 2).setFormula("=COUNTIF('Audit Log'!G:G,"SENT")");
+    logInfo("Analytics refreshed");
+  } catch (e) { logError("refreshAnalytics", e); }
+}
+
+function getOrCreateSpreadsheet() {
+  try { return SpreadsheetApp.getActiveSpreadsheet(); } catch (e) { logError("getOrCreateSpreadsheet", e); return null; }
+}
+
+function logInfo(message) { try { console.log("[INFO] " + message); } catch (e) {} }
+
+function logError(functionName, error) {
+  try {
+    console.error("[ERROR] " + functionName + ": " + error.message);
+    const ss = getOrCreateSpreadsheet();
+    if (!ss) return;
+    const sheet = ss.getSheetByName(SHEETS.ERROR_LOG);
+    if (!sheet) return;
+    sheet.appendRow([new Date(), functionName, error.message, error.stack || "", "HIGH", "NO"]);
+  } catch (e) {}
+}
+
+function logAudit(timestamp, eventType, formId, responseId, email, template, status, details, duration) {
+  try {
+    const ss = getOrCreateSpreadsheet();
+    if (!ss) return;
+    const sheet = ss.getSheetByName(SHEETS.AUDIT_LOG);
+    if (!sheet) return;
+    sheet.appendRow([timestamp, eventType, formId, responseId, email, template, status, details, duration]);
+  } catch (e) { logError("logAudit", e); }
+}
+
+function createCustomMenu() {
+  try {
+    SpreadsheetApp.getUi().createMenu("Form Handler")
+      .addItem("Initialize System", "initializeFormHandler")
+      .addItem("Send Test Email", "sendTestEmail")
+      .addItem("Run Manual Retry", "retryFailedEmails")
+      .addItem("Send Daily Digest Now", "sendDailyDigest")
+      .addItem("Refresh Analytics", "refreshAnalyticsManual")
+      .addItem("View Form URL", "showFormUrl")
+      .addSeparator()
+      .addItem("Install Triggers", "installFormTriggers")
+      .addItem("Remove Triggers", "removeAllTriggers")
+      .addToUi();
+    logInfo("Custom menu created");
+  } catch (e) { logError("createCustomMenu", e); }
+}
+
+function sendTestEmail() {
+  try {
+    const ss = getOrCreateSpreadsheet();
+    const template = getDefaultTemplate();
+    const variables = { NAME: "Test User", EMAIL: "test@example.com", SUBJECT: "Test Subject", MESSAGE: "This is a test message.", CATEGORY: "general", PRIORITY: "normal", SOURCE: "test", BUSINESS_NAME: CONFIG.BUSINESS_NAME, REPLY_TO_EMAIL: CONFIG.REPLY_TO_EMAIL, YEAR: new Date().getFullYear(), FORM_DATA: "Test data", TICKET_ID: "TKT-TEST-001", TIMESTAMP: new Date().toISOString() };
+    const result = sendTemplatedEmail(Session.getActiveUser().getEmail(), template, variables);
+    if (result.success) { SpreadsheetApp.getUi().alert("Test email sent successfully!"); } else { SpreadsheetApp.getUi().alert("Test email failed: " + result.error); }
+  } catch (e) { logError("sendTestEmail", e); SpreadsheetApp.getUi().alert("Error: " + e.message); }
+}
+
+function refreshAnalyticsManual() { try { const ss = getOrCreateSpreadsheet(); refreshAnalytics(ss); SpreadsheetApp.getUi().alert("Analytics refreshed!"); } catch (e) { logError("refreshAnalyticsManual", e); } }
+
+function showFormUrl() {
+  try {
+    const ss = getOrCreateSpreadsheet();
+    const forms = FormApp.getFormsByDestination(FormApp.DestinationType.SPREADSHEET, ss.getId());
+    if (forms.length > 0) { SpreadsheetApp.getUi().alert("Form URL: " + forms[0].getPublishedUrl()); } else { SpreadsheetApp.getUi().alert("No form linked yet. Run Initialize first."); }
+  } catch (e) { logError("showFormUrl", e); }
+}
+
+function removeAllTriggers() {
+  try {
+    const triggers = ScriptApp.getProjectTriggers();
+    triggers.forEach(trigger => ScriptApp.deleteTrigger(trigger));
+    SpreadsheetApp.getUi().alert("All triggers removed.");
+    logInfo("All triggers removed");
+  } catch (e) { logError("removeAllTriggers", e); }
+}
+
+function populateSampleData(ss) {
+  try {
+    const sheet = ss.getSheetByName(SHEETS.FORM_RESPONSES);
+    if (!sheet) return;
+    const sampleData = [
+      [new Date(), "john@example.com", "John Doe", "Interested in services", "I would like to get a quote for web development.", "lead", "normal", "website", "SENT", "lead", 0, "DONE"],
+      [new Date(), "jane@example.com", "Jane Smith", "Support request", "My account is not working properly.", "support", "high", "email", "SENT", "support", 0, "DONE"],
+      [new Date(), "spam@tempmail.com", "Spam Bot", "WIN MONEY NOW!!!", "Click here to win $1,000,000!!! Act now!!! Limited time!!!", "general", "low", "spam", "SPAM", "", 8, "SPAM_DETECTED"],
+    ];
+    sampleData.forEach(row => { sheet.appendRow(row); });
+    logInfo("Sample data populated");
+  } catch (e) { logError("populateSampleData", e); }
+}
+
+function onOpen() { createCustomMenu(); }
